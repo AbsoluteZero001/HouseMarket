@@ -14,8 +14,10 @@
 
 <script setup>
 import {onMounted, onUnmounted, ref} from 'vue'
+import {useAuthStore} from './stores/auth'
 import LoadingBar from './components/LoadingBar.vue'
 
+const authStore = useAuthStore()
 const toast = ref(null)
 let timer = null
 
@@ -32,6 +34,7 @@ function onAppError(e) {
 }
 
 function onAuthExpired(e) {
+  authStore.clearCredentials()
   showToast(e.detail?.message || '登录状态已失效，请重新登录', 'warning')
 }
 

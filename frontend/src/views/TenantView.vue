@@ -10,7 +10,10 @@
           我的消息
           <span class="badge" v-if="chatUnread">{{ chatUnread }}</span>
         </a>
-        <a href="#" :class="{ active: activeTab === 'notifications' }" @click.prevent="activeTab = 'notifications'">通知中心</a>
+        <a href="#" :class="{ active: activeTab === 'notifications' }" @click.prevent="activeTab = 'notifications'">
+          通知中心
+          <span class="badge" v-if="notifUnread">{{ notifUnread }}</span>
+        </a>
         <a href="#" :class="{ active: activeTab === 'favorites' }" @click.prevent="activeTab = 'favorites'">我的收藏</a>
         <a href="#" :class="{ active: activeTab === 'landlord' }" @click.prevent="activeTab = 'landlord'">成为房东</a>
       </template>
@@ -103,7 +106,11 @@
 
       <!-- Notification Center -->
       <div v-if="activeTab === 'notifications'" class="tab-content">
-        <NotificationCenter @open-related="handleNotificationClick"/>
+        <NotificationCenter
+            ref="notificationCenterRef"
+            @open-related="handleNotificationClick"
+            @unread-change="notifUnread = $event"
+        />
       </div>
 
       <!-- Become Landlord -->
@@ -244,11 +251,13 @@
     />
 
     <ChatPanel
-        :current-user-id="Number(user?.id)"
+        :current-user-id="Number(user?.id) || 0"
         :current-user-name="user?.nickname || user?.username || '我'"
         :visible="showChat"
         @close="showChat = false"
         @unread="chatUnread = $event"
+        @incoming="handleIncomingChat"
+        @error="msg => showAlert(msg, 'error')"
     />
   </div>
 </template>
@@ -261,8 +270,9 @@ import {useAppointmentStore} from '../stores/appointments'
 import {useFavoriteStore} from '../stores/favorites'
 import {useAuthStore} from '../stores/auth'
 import {changePassword, updateNickname, uploadAvatar} from '../api/users'
-import {submitLandlordApplication, getMyLandlordApplication} from '../api/landlordApplications'
+import {submitLandlordApplication, getMyLandlordApplication, getLandlordProfile} from '../api/landlordApplications'
 import {getMyIdentityVerification, submitIdentityVerification} from '../api/identity'
+import {getNotificationUnreadCount} from '../api/notifications'
 import {useWebSocket} from '../composables/useWebSocket'
 import {roleLabel} from '../composables/useAuth'
 import {useAlert} from '../composables/useAlert'
@@ -300,6 +310,8 @@ const flowAppointment = ref(null)
 const flowRecords = ref([])
 const showChat = ref(false)
 const chatUnread = ref(0)
+const notifUnread = ref(0)
+const notificationCenterRef = ref(null)
 const application = ref({})
 const identity = ref({})
 const applyForm = reactive({realName: '', phone: ''})
@@ -341,6 +353,23 @@ async function loadApplication() {
     identityForm.realName = identity.value.realName || ''
   } catch {
     identity.value = {}
+  }
+  try {
+    const profileRes = await getLandlordProfile()
+    if (profileRes.data?.data?.user) {
+      authStore.updateUser(profileRes.data.data.user)
+    }
+  } catch {
+    /* 静默 */
+  }
+}
+
+async function loadNotifUnread() {
+  try {
+    const res = await getNotificationUnreadCount()
+    notifUnread.value = Number(res.data?.data?.unread) || 0
+  } catch {
+    /* 静默 */
   }
 }
 
@@ -408,16 +437,24 @@ async function removeFav(houseId) {
 
 async function handleCancelAppointment(id) {
   askConfirm('取消预约', '确认取消这条看房预约吗？', async () => {
-    await aptStore.cancel(id)
-    await aptStore.fetchAppointments()
-    showAlert('预约已取消')
+    try {
+      await aptStore.cancel(id)
+      await aptStore.fetchAppointments()
+      showAlert('预约已取消')
+    } catch (e) {
+      showAlert(e.response?.data?.message || '取消预约失败', 'error')
+    }
   })
 }
 async function handleDeleteAppointment(id) {
   askConfirm('删除记录', '删除后无法恢复，确认继续吗？', async () => {
-    await aptStore.remove(id)
-    await aptStore.fetchAppointments()
-    showAlert('记录已删除')
+    try {
+      await aptStore.remove(id)
+      await aptStore.fetchAppointments()
+      showAlert('记录已删除')
+    } catch (e) {
+      showAlert(e.response?.data?.message || '删除记录失败', 'error')
+    }
   })
 }
 
@@ -502,6 +539,12 @@ async function handleAvatarChange(event) {
   }
 }
 
+function handleIncomingChat(msg) {
+  const sender = msg?.fromName || '房东'
+  const text = (msg?.content || '').slice(0, 36)
+  showAlert(`收到来自「${sender}」的新消息：${text}`, 'info', 4500)
+}
+
 function handleLogout() {
   disconnect()
   authStore.logout()
@@ -510,14 +553,20 @@ function handleLogout() {
 
 watch(notification, (n) => {
   if (n) {
-    showAlert(`预约状态更新: ${n.message || ''}`)
+    showAlert(`${n.title || '新通知'}: ${n.message || ''}`)
     aptStore.fetchAppointments()
+    loadNotifUnread()
+    notificationCenterRef.value?.load()
+    if (n.type?.startsWith('LANDLORD_') || n.type?.startsWith('IDENTITY_')) {
+      loadApplication()
+    }
   }
 })
 watch(activeTab, (tab) => {
   if (tab === 'appointments') aptStore.fetchAppointments()
   if (tab === 'favorites') favStore.fetchFavorites()
   if (tab === 'landlord') loadApplication()
+  if (tab === 'notifications') notificationCenterRef.value?.load()
 })
 
 onMounted(async () => {
@@ -525,8 +574,7 @@ onMounted(async () => {
     router.push('/login')
     return
   }
-  await loadHouses()
-  await loadApplication()
+  await Promise.all([loadHouses(), loadApplication(), loadNotifUnread(), aptStore.fetchAppointments()])
   connect()
 })
 </script>

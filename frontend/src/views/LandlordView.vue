@@ -10,7 +10,10 @@
           预约审批
           <span class="badge" v-if="pendingCount">{{ pendingCount }}</span>
         </a>
-        <a href="#" :class="{ active: activeTab === 'notifications' }" @click.prevent="activeTab = 'notifications'">通知中心</a>
+        <a href="#" :class="{ active: activeTab === 'notifications' }" @click.prevent="activeTab = 'notifications'">
+          通知中心
+          <span class="badge" v-if="notifUnread">{{ notifUnread }}</span>
+        </a>
       </template>
     </AppHeader>
 
@@ -104,7 +107,13 @@
               <span class="live-dot"><i></i> 实时</span>
             </div>
             <div class="notif-list">
-              <div v-for="n in notifications" :key="n.id" class="notif-item" :class="'notif-' + notifTone(n.type)">
+              <div
+                  v-for="n in notifications"
+                  :key="n.id"
+                  class="notif-item"
+                  :class="['notif-' + notifTone(n.type), { unread: !n.readStatus }]"
+                  @click="handleDashboardNotifClick(n)"
+              >
                 <span class="notif-dot"></span>
                 <div>
                   <p>{{ n.title }}</p>
@@ -149,6 +158,15 @@
                 </span>
                 <strong>管理房源</strong>
                 <small>{{ houseStore.houses.length }} 套在管</small>
+              </button>
+              <button class="quick-action" @click="showChat = true">
+                <span class="qa-icon qa-emerald">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                       stroke-linecap="round" stroke-linejoin="round"><path
+                      d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                </span>
+                <strong>在线消息</strong>
+                <small>{{ chatUnread ? `${chatUnread} 条未读联系消息` : '实时联系租客' }}</small>
               </button>
             </div>
           </div>
@@ -231,7 +249,11 @@
 
       <!-- Notification Center -->
       <div v-if="activeTab === 'notifications'" class="tab-content">
-        <NotificationCenter />
+        <NotificationCenter
+            ref="notificationCenterRef"
+            @open-related="handleNotificationClick"
+            @unread-change="notifUnread = $event"
+        />
       </div>
     </div>
 
@@ -292,9 +314,6 @@
           <div class="status-banner danger" v-if="identityStatus === 'rejected'">
             上次申请未通过：{{ identityReviewNote || '信息核验未通过' }}，可修改后重新提交。
           </div>
-          <div class="form-group"><label>房东网名</label><input v-model="verifyForm.nickname"
-                                                                placeholder="如：低调玩家"/>
-          </div>
           <div class="form-group"><label>真实姓名</label><input v-model="verifyForm.realName"
                                                                 placeholder="请输入真实姓名"/></div>
           <div class="form-group"><label>身份证号</label><input v-model="verifyForm.idCardNo" maxlength="18"
@@ -321,11 +340,13 @@
       <span v-if="chatUnread" class="chat-badge">{{ chatUnread }}</span>
     </button>
     <ChatPanel
-        :current-user-id="Number(user.id)"
+        :current-user-id="Number(user.id) || 0"
         :current-user-name="user.nickname || user.username || '我'"
         :visible="showChat"
         @close="showChat = false"
         @unread="chatUnread = $event"
+        @incoming="handleIncomingChat"
+        @error="msg => showAlert(msg, 'error')"
     />
 
     <AppointmentFlow
@@ -354,7 +375,7 @@ import {useAppointmentStore} from '../stores/appointments'
 import {useAuthStore} from '../stores/auth'
 import {changePassword, updateNickname, uploadAvatar} from '../api/users'
 import {getMyIdentityVerification, submitIdentityVerification} from '../api/identity'
-import {getNotifications} from '../api/notifications'
+import {getNotifications, markNotificationRead} from '../api/notifications'
 import {setHouseStatus} from '../api/houses'
 import {useWebSocket} from '../composables/useWebSocket'
 import {roleLabel} from '../composables/useAuth'
@@ -388,9 +409,10 @@ const houseFormRef = ref(null)
 const activeHouseImages = ref([])
 const {alertMsg, alertType, showAlert} = useAlert()
 const passwordForm = reactive({ oldPassword: '', newPassword: '', confirmNewPassword: '' })
-const pendingCount = ref(0)
 const confirmState = reactive({visible: false, title: '', message: '', handler: null})
 const notifications = ref([])
+const notifUnread = ref(0)
+const notificationCenterRef = ref(null)
 const showFlow = ref(false)
 const flowAppointment = ref(null)
 const flowRecords = ref([])
@@ -401,7 +423,7 @@ const identityReviewNote = ref('')
 const userProfile = ref(user.value || {})
 const showChat = ref(false)
 const chatUnread = ref(0)
-const verifyForm = reactive({nickname: '', realName: '', idCardNo: ''})
+const verifyForm = reactive({realName: '', idCardNo: ''})
 const nicknameForm = reactive({nickname: user.value?.nickname || user.value?.username || ''})
 
 function askConfirm(title, message, handler) {
@@ -429,20 +451,23 @@ function houseStatusText(status) {
 function notifTone(type) {
   if (['APPOINTMENT_APPROVED', 'APPOINTMENT_COMPLETED', 'LANDLORD_APPROVED', 'IDENTITY_APPROVED', 'HOUSE_APPROVED'].includes(type)) return 'success'
   if (['APPOINTMENT_REJECTED', 'LANDLORD_REJECTED', 'IDENTITY_REJECTED', 'HOUSE_REJECTED'].includes(type)) return 'danger'
-  if (['APPOINTMENT_CANCELED', 'APPOINTMENT_EXPIRED'].includes(type)) return 'warn'
+  if (['APPOINTMENT_CANCELED', 'APPOINTMENT_EXPIRED', 'IDENTITY_EXPIRED'].includes(type)) return 'warn'
   return 'info'
 }
 
 function formatNotifTime(value) {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 16)
+  const raw = String(value).trim()
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') : raw
+  const date = new Date(normalized)
+  if (Number.isNaN(date.getTime())) return raw.replace('T', ' ').slice(0, 16)
   return date.toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})
 }
 
 let pollTimer = null
 
 const roleLabelComputed = computed(() => roleLabel(user.value.role))
+const pendingCount = computed(() => aptStore.appointments.filter(a => a.status === 'pending').length)
 const approvedCount = computed(() => aptStore.appointments.filter(a => a.status === 'approved').length)
 const canPublish = computed(() =>
     applicationStatus.value === 'approved' && Number(userProfile.value?.realNameVerified) === 1
@@ -450,7 +475,7 @@ const canPublish = computed(() =>
 const pipelineStages = computed(() => [
   {key: 'PUBLISH', label: '发布', count: houseStore.houses.length, sub: '全部房源'},
   {key: 'BOOK', label: '预约', count: aptStore.appointments.length, sub: '累计预约'},
-  {key: 'APPROVE', label: '审批', count: pendingCount, sub: '待处理'},
+  {key: 'APPROVE', label: '审批', count: pendingCount.value, sub: '待处理'},
   {key: 'NOTIFY', label: '通知', count: notifications.value.length, sub: '通知记录'}
 ])
 
@@ -460,14 +485,14 @@ async function loadHouses() {
   await houseStore.fetchLandlordHouses(user.value.id)
 }
 async function loadAppointments() { await aptStore.fetchAppointments() }
-async function loadPendingCount() {
-  try { await aptStore.fetchAppointments('pending'); pendingCount.value = aptStore.appointments.length } catch (e) { /* ignore */ }
-}
 
 async function loadNotifications() {
   try {
     const res = await getNotifications(20)
     notifications.value = res.data?.data?.notifications || []
+    if (res.data?.data?.unread !== undefined) {
+      notifUnread.value = Number(res.data.data.unread) || 0
+    }
   } catch (e) { /* ignore */
   }
 }
@@ -480,7 +505,9 @@ async function loadApplicationStatus() {
     applicationReviewNote.value = application.reviewNote || ''
     const profileRes = await getLandlordProfile()
     userProfile.value = profileRes.data?.data?.user || user.value
-    verifyForm.nickname = userProfile.value?.nickname || ''
+    if (profileRes.data?.data?.user) {
+      authStore.updateUser(profileRes.data.data.user)
+    }
     verifyForm.realName = userProfile.value?.realName || ''
   } catch (e) {
     applicationStatus.value = null
@@ -582,7 +609,7 @@ async function openFlow(apt) {
 }
 
 async function handleHouseSubmit(data) {
-  const tags = (data.tags || '').split(',').map(s => s.trim()).filter(Boolean)
+  const tags = (data.tags || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)
   const payload = {
     title: data.title,
     type: data.type,
@@ -654,31 +681,43 @@ async function handleToggleStatus(house) {
 }
 
 async function handleApprove(id) {
-  await aptStore.approve(id)
-  showAlert('预约已批准，已通知租客')
-  await loadAppointments();
-  await loadPendingCount()
+  try {
+    await aptStore.approve(id)
+    showAlert('预约已批准，已通知租客')
+  } catch (e) {
+    showAlert(e.response?.data?.message || '批准预约失败', 'error')
+  }
+  await loadAppointments()
 }
 
 async function handleReject(id) {
-  await aptStore.reject(id)
-  showAlert('预约已拒绝，已通知租客')
-  await loadAppointments();
-  await loadPendingCount()
+  try {
+    await aptStore.reject(id)
+    showAlert('预约已拒绝，已通知租客')
+  } catch (e) {
+    showAlert(e.response?.data?.message || '拒绝预约失败', 'error')
+  }
+  await loadAppointments()
 }
 
 async function handleComplete(id) {
-  await aptStore.complete(id)
-  showAlert('预约已完成')
-  await loadAppointments();
-  await loadPendingCount()
+  try {
+    await aptStore.complete(id)
+    showAlert('预约已完成')
+  } catch (e) {
+    showAlert(e.response?.data?.message || '完成预约失败', 'error')
+  }
+  await loadAppointments()
 }
 async function handleDeleteApt(id) {
   askConfirm('删除记录', '删除后无法恢复，确认继续吗？', async () => {
-    await aptStore.remove(id)
-    showAlert('记录已删除')
+    try {
+      await aptStore.remove(id)
+      showAlert('记录已删除')
+    } catch (e) {
+      showAlert(e.response?.data?.message || '删除记录失败', 'error')
+    }
     await loadAppointments()
-    await loadPendingCount()
   })
 }
 
@@ -715,6 +754,38 @@ async function handleChangePassword() {
   }
 }
 
+function handleNotificationClick(n) {
+  if (!n) return
+  if (n.relatedType === 'APPOINTMENT' || n.type?.startsWith('APPOINTMENT_')) {
+    activeTab.value = 'appointments'
+  } else if (n.relatedType === 'HOUSE' || n.type?.startsWith('HOUSE_')) {
+    activeTab.value = 'houses'
+    loadHouses()
+  } else if (n.type?.startsWith('LANDLORD_') || n.type?.startsWith('IDENTITY_')) {
+    loadApplicationStatus()
+    showProfile.value = true
+  }
+}
+
+async function handleDashboardNotifClick(n) {
+  if (n && !n.readStatus) {
+    try {
+      await markNotificationRead(n.id)
+      n.readStatus = 1
+      notifUnread.value = Math.max(0, notifUnread.value - 1)
+    } catch {
+      /* 静默 */
+    }
+  }
+  handleNotificationClick(n)
+}
+
+function handleIncomingChat(msg) {
+  const sender = msg?.fromName || '租客'
+  const text = (msg?.content || '').slice(0, 36)
+  showAlert(`收到来自「${sender}」的新消息：${text}`, 'info', 4500)
+}
+
 function handleLogout() {
   disconnect()
   authStore.logout()
@@ -726,8 +797,20 @@ watch(notification, (n) => {
     showAlert(`${n.title || '新通知'}: ${n.message || ''}`)
     loadNotifications()
     loadAppointments()
-    loadPendingCount()
+    notificationCenterRef.value?.load()
+    if (n.type?.startsWith('IDENTITY_') || n.type?.startsWith('LANDLORD_')) {
+      loadApplicationStatus()
+    }
+    if (n.type?.startsWith('HOUSE_')) {
+      loadHouses()
+    }
   }
+})
+
+watch(activeTab, (tab) => {
+  if (tab === 'notifications') notificationCenterRef.value?.load()
+  if (tab === 'appointments') loadAppointments()
+  if (tab === 'houses') loadHouses()
 })
 
 onMounted(async () => {
@@ -735,11 +818,9 @@ onMounted(async () => {
     router.push('/login')
     return
   }
-  await loadHouses(); await loadAppointments(); await loadPendingCount()
-  await loadApplicationStatus()
-  await loadNotifications()
+  await Promise.all([loadHouses(), loadAppointments(), loadApplicationStatus(), loadNotifications()])
   connect()
-  pollTimer = setInterval(loadPendingCount, 30000)
+  pollTimer = setInterval(loadAppointments, 30000)
 })
 onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 </script>
@@ -1055,6 +1136,18 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
   border: 1px solid #eef2f7;
   border-radius: 13px;
   padding: 12px 14px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.notif-item:hover {
+  border-color: #c7d2fe;
+  transform: translateX(2px);
+}
+
+.notif-item.unread {
+  background: #eff6ff;
+  border-color: #bfdbfe;
 }
 
 .notif-dot {
@@ -1070,6 +1163,11 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
   background: #10b981;
 }
 
+.notif-danger .notif-dot {
+  background: #ef4444;
+}
+
+.notif-warn .notif-dot,
 .notif-warning .notif-dot {
   background: #f59e0b;
 }
@@ -1138,6 +1236,10 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 
 .qa-violet {
   background: linear-gradient(135deg, #8b5cf6, #6366f1);
+}
+
+.qa-emerald {
+  background: linear-gradient(135deg, #10b981, #06b6d4);
 }
 
 .quick-action strong {

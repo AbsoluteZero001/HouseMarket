@@ -151,8 +151,9 @@ public class UsersController {
         if (user == null) {
             throw new BusinessException("用户不存在");
         }
-        user.setNickname(trimmed);
-        sysUserService.updateUser(user.getId(), user);
+        Users update = new Users();
+        update.setNickname(trimmed);
+        sysUserService.updateUser(user.getId(), update);
         return ResponseResult.ok(null, Map.of("user", UserVO.from(sysUserService.getUserById(user.getId()))));
     }
 
@@ -187,8 +188,9 @@ public class UsersController {
         if (user == null) {
             throw new BusinessException("用户不存在");
         }
-        user.setAvatar("/uploads/avatars/" + fileName);
-        sysUserService.updateUser(user.getId(), user);
+        Users update = new Users();
+        update.setAvatar("/uploads/avatars/" + fileName);
+        sysUserService.updateUser(user.getId(), update);
         // 清理历史 Base64 大字段（头像已落盘，无需再保留内联副本）
         sysUserService.clearAvatarBase64(user.getId());
         return ResponseResult.ok(null, Map.of("user", UserVO.from(sysUserService.getUserById(user.getId()))));

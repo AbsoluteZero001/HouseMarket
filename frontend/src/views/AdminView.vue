@@ -248,7 +248,9 @@
                 <td><span class="id-tag">#{{ u.id }}</span></td>
                 <td>{{ u.username }}</td>
                 <td>
-                  <StatusBadge :status="u.role === 'ADMIN' ? 'approved' : u.role === 'LANDLORD' ? 'pending' : 'completed'" />
+                  <span class="role-pill" :class="'role-' + (u.role || 'tenant').toLowerCase()">
+                    {{ roleLabel(u.role) }}
+                  </span>
                 </td>
                 <td>{{ Number(u.realNameVerified) === 1 ? '✅ 已实名' : '—' }}</td>
                 <td><StatusBadge :status="u.status || 'normal'" /></td>
@@ -409,6 +411,7 @@ import {
 } from '../api/landlordApplications'
 import {getAdminIdentityVerifications, approveIdentityVerification, rejectIdentityVerification} from '../api/identity'
 import {useAuthStore} from '../stores/auth'
+import {roleLabel} from '../composables/useAuth'
 import {useAlert} from '../composables/useAlert'
 import AppHeader from '../components/AppHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -546,7 +549,7 @@ async function reloadEditingImages() {
 }
 
 async function handleHouseSubmit(data) {
-  const tags = (data.tags || '').split(',').map(s => s.trim()).filter(Boolean)
+  const tags = (data.tags || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)
   const payload = {
     title: data.title,
     type: data.type,
@@ -678,23 +681,24 @@ function openIdentityReview(id, action) {
 }
 
 async function submitReview() {
+  const trimmedNote = reviewNote.value.trim()
   try {
     if (reviewTarget.value === 'identity') {
       if (reviewAction.value === 'approve') {
-        await approveIdentityVerification(reviewId.value, reviewNote.value || '信息核验通过')
+        await approveIdentityVerification(reviewId.value, trimmedNote || '信息核验通过')
         showAlert('实名认证已通过')
       } else {
-        await rejectIdentityVerification(reviewId.value, reviewNote.value || '信息核验未通过')
+        await rejectIdentityVerification(reviewId.value, trimmedNote || '信息核验未通过')
         showAlert('实名认证已拒绝')
       }
       showReviewModal.value = false
       await loadIdentities()
     } else {
       if (reviewAction.value === 'approve') {
-        await approveLandlordApplication(reviewId.value, reviewNote.value || '审核通过')
+        await approveLandlordApplication(reviewId.value, trimmedNote || '审核通过')
         showAlert('房东入驻申请已通过，用户角色已升级为房东')
       } else {
-        await rejectLandlordApplication(reviewId.value, reviewNote.value || '资料不完整')
+        await rejectLandlordApplication(reviewId.value, trimmedNote || '资料不完整')
         showAlert('房东入驻申请已拒绝')
       }
       showReviewModal.value = false
@@ -741,8 +745,12 @@ function handleDeleteHouse(id) {
 
 function handleDeleteApt(id) {
   askConfirm('删除记录', '删除后无法恢复，确认继续吗？', async () => {
-    await deleteAppointment(id)
-    showAlert('记录已删除')
+    try {
+      await deleteAppointment(id)
+      showAlert('记录已删除')
+    } catch (e) {
+      showAlert(e.response?.data?.message || '删除失败', 'error')
+    }
     await loadAllAppointments()
   })
 }
@@ -1041,5 +1049,29 @@ onMounted(async () => {
   font-weight: 700;
   margin-bottom: 10px;
   color: var(--text);
+}
+
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.role-admin {
+  background: #fef2f2;
+  color: #cf1322;
+}
+
+.role-landlord {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.role-tenant {
+  background: #e6f4ff;
+  color: #0958d9;
 }
 </style>

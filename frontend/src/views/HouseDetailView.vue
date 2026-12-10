@@ -97,7 +97,7 @@
           </div>
           <div class="landlord-actions">
             <button class="btn btn-sm" @click="showPhone = true">打电话</button>
-            <button class="btn btn-sm btn-accent" @click="openChat">在线聊</button>
+            <button v-if="!isOwnHouse" class="btn btn-sm btn-accent" @click="openChat">在线聊</button>
           </div>
         </div>
       </div>
@@ -149,13 +149,16 @@
     <AppAlert :visible="!!alertMsg" :message="alertMsg" :type="alertType" @close="alertMsg = ''" />
 
     <ChatPanel
-        :current-user-id="Number(user.id)"
-        :current-user-name="user.username || '我'"
-        :house-id="Number(house?.id)"
-        :partner-id="Number(house?.landlord?.id)"
+        :current-user-id="Number(user.id) || 0"
+        :current-user-name="user.nickname || user.username || '我'"
+        :house-id="Number(house?.id) || null"
+        :house-title="house?.title || ''"
+        :partner-id="Number(house?.landlord?.id) || 0"
         :partner-name="house?.landlord?.nickname || house?.landlord?.username"
         :visible="showChat"
         @close="showChat = false"
+        @incoming="handleIncomingChat"
+        @error="msg => showAlert(msg, 'error')"
     />
 
     <div v-if="lightboxImage" class="lightbox" @click="lightboxImage = ''">
@@ -245,10 +248,24 @@ function openLightbox(url) {
 }
 
 function goBack() {
-  const role = user?.role?.toLowerCase()
+  const role = user.value?.role?.toLowerCase()
   if (role === 'tenant') router.push('/tenant')
   else if (role === 'landlord') router.push('/landlord')
+  else if (role === 'admin') router.push('/admin')
   else router.push('/')
+}
+
+function generateRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function handleIncomingChat(msg) {
+  const sender = msg?.fromName || '用户'
+  const text = (msg?.content || '').slice(0, 36)
+  showAlert(`收到来自「${sender}」的新消息：${text}`, 'info', 4500)
 }
 
 function openChat() {
@@ -285,7 +302,7 @@ function bookHouse() {
     return
   }
   bookingError.value = ''
-  bookForm.requestId = crypto.randomUUID()
+  bookForm.requestId = generateRequestId()
   showBookModal.value = true
 }
 
@@ -294,7 +311,7 @@ async function submitBooking() {
     bookingError.value = '请填写完整的预约时间和地点'
     return
   }
-  const appointmentTime = new Date(`${bookForm.date} ${bookForm.time}`)
+  const appointmentTime = new Date(`${bookForm.date}T${bookForm.time}:00`)
   if (Number.isNaN(appointmentTime.getTime()) || appointmentTime.getTime() <= Date.now()) {
     bookingError.value = '预约时间必须晚于当前时间'
     return
@@ -352,8 +369,13 @@ onMounted(async () => {
   }
 
   if (route.query.action === 'book') {
-    if (isLoggedIn.value && !loadFailed.value) showBookModal.value = true
-    else router.push('/login')
+    if (!isLoggedIn.value) {
+      router.push('/login')
+    } else if (!loadFailed.value && !isOwnHouse.value) {
+      bookingError.value = ''
+      bookForm.requestId = generateRequestId()
+      showBookModal.value = true
+    }
   }
 })
 </script>

@@ -52,17 +52,28 @@ public class RegisterRequestServiceImpl implements RegisterRequestService {
         if (user.getUsername() == null || user.getUsername().isBlank()) {
             throw new BusinessException("用户名不能为空");
         }
+        String trimmedUsername = user.getUsername().trim();
+        if (trimmedUsername.length() > 100) {
+            throw new BusinessException("用户名长度不能超过100个字符");
+        }
         if (user.getPassword() == null || user.getPassword().length() < 6) {
             throw new BusinessException("密码长度不能少于6位");
         }
-        Users exist = usersService.getUserByUsername(user.getUsername());
+        if (user.getPassword().length() > 64) {
+            throw new BusinessException("密码长度不能超过64位");
+        }
+        String trimmedNickname = user.getNickname() == null ? "" : user.getNickname().trim();
+        if (trimmedNickname.length() > 100) {
+            throw new BusinessException("昵称长度不能超过100个字符");
+        }
+        user.setUsername(trimmedUsername);
+        Users exist = usersService.getUserByUsername(trimmedUsername);
         if (exist != null) {
             throw new BusinessException("用户已存在");
         }
         user.setRole("TENANT");
         user.setStatus("normal");
-        user.setNickname(user.getNickname() == null || user.getNickname().isBlank()
-                ? defaultNickname(role) : user.getNickname());
+        user.setNickname(trimmedNickname.isEmpty() ? defaultNickname(role) : trimmedNickname);
         user.setAvatar("/uploads/avatars/default.png");
         user.setPassword(passwordEncoder.encode(user.getPassword()));
         try {
@@ -101,7 +112,10 @@ public class RegisterRequestServiceImpl implements RegisterRequestService {
 
     @Override
     public RegisterRequest login(String username, String password, String role) {
-        RegisterRequest user = mapper.findUserByUsername(username);
+        if (username == null || username.isBlank() || password == null) {
+            throw new LoginFailedException("用户名或密码错误");
+        }
+        RegisterRequest user = mapper.findUserByUsername(username.trim());
 
         if (user == null || !passwordEncoder.matches(password, user.getPassword())) {
             // 凭据错误用专门的异常类型：只有这一类失败才计入 IP 维度的撞库计数，

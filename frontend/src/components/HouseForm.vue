@@ -229,40 +229,50 @@ const props = defineProps({
 })
 const emit = defineEmits(['submit', 'cancel'])
 
-const form = reactive({
-  title: '',
-  type: '平层',
-  layout: '',
-  district: '',
-  community: '',
-  bedrooms: 1,
-  livingRooms: 1,
-  kitchens: 1,
-  bathrooms: 1,
-  area: '',
-  price: '',
-  deposit: '',
-  orientation: '南北',
-  floor: '',
-  totalFloors: '',
-  decoration: '精装',
-  leaseTerm: '押一付三',
-  hasElevator: false,
-  subwayDistance: '',
-  moveInType: '随时入住',
-  rentStatus: '随时入住',
-  tags: '',
-  address: '',
-  description: '',
-  landlordId: ''
-})
+function defaultFormState() {
+  return {
+    title: '',
+    type: '平层',
+    layout: '',
+    district: '',
+    community: '',
+    bedrooms: 1,
+    livingRooms: 1,
+    kitchens: 1,
+    bathrooms: 1,
+    area: '',
+    price: '',
+    deposit: '',
+    orientation: '南北',
+    floor: '',
+    totalFloors: '',
+    decoration: '精装',
+    leaseTerm: '押一付三',
+    hasElevator: false,
+    subwayDistance: '',
+    moveInType: '随时入住',
+    rentStatus: '随时入住',
+    tags: '',
+    address: '',
+    description: '',
+    landlordId: ''
+  }
+}
+
+const form = reactive(defaultFormState())
 const errors = reactive({})
 const formError = ref('')
 const selectedFile = ref(null)
 const imageUploadRef = ref(null)
 
 watch(() => props.initial, (val) => {
-  if (!val || !val.id) return
+  Object.keys(errors).forEach(key => delete errors[key])
+  formError.value = ''
+  if (!val || !val.id) {
+    Object.assign(form, defaultFormState())
+    selectedFile.value = null
+    return
+  }
   Object.assign(form, {
     title: val.title || '',
     type: val.type || '平层',

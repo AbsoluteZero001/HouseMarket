@@ -63,7 +63,7 @@ public class SecurityConfig {
         List<String> wsOrigins = Arrays.stream(allowedOrigins.split(","))
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
-                .map(origin -> origin.replaceFirst("^http", "ws").replaceFirst("^https", "wss"))
+                .map(origin -> origin.replaceFirst("^https://", "wss://").replaceFirst("^http://", "ws://"))
                 .toList();
         String connectSrc = "'self' " + String.join(" ", wsOrigins);
 

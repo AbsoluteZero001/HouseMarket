@@ -70,9 +70,9 @@ public class RegisterRequestController {
                     .body(ResponseResult.fail("注册尝试过于频繁，请稍后再试"));
         }
         RegisterRequest user = new RegisterRequest();
-        user.setUsername(request.getUsername());
+        user.setUsername(username);
         user.setPassword(request.getPassword());
-        user.setNickname(request.getNickname());
+        user.setNickname(request.getNickname() == null ? null : request.getNickname().trim());
         user.setRole(request.getRole());
         user.setStatus("normal");
         // 这里刻意不写 catch(Exception)：旧实现把注册失败与系统异常一起吞成
@@ -98,7 +98,7 @@ public class RegisterRequestController {
 
         RegisterRequest tempUser;
         try {
-            tempUser = service.login(request.getUsername(), request.getPassword(), request.getRole());
+            tempUser = service.login(username, request.getPassword(), request.getRole());
         } catch (LoginFailedException e) {
             // 维度二：来源 IP——只在「凭据错误」时计数。
             // 成功登录不消耗 IP 额度：办公网/学校/网吧共用一个出口 IP，
@@ -122,7 +122,7 @@ public class RegisterRequestController {
             return ResponseEntity.badRequest().body(new LoginResponse(400, "登录失败", null, null));
         }
 
-        Users fullUser = usersService.getUserByUsername(request.getUsername());
+        Users fullUser = usersService.getUserByUsername(username);
         if (fullUser == null) {
             return ResponseEntity.badRequest().body(new LoginResponse(400, "用户信息不存在", null, null));
         }

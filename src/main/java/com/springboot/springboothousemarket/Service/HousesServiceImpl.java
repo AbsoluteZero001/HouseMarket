@@ -77,6 +77,9 @@ public class HousesServiceImpl extends ServiceImpl<HousesMapper, Houses> impleme
         if (!"ADMIN".equals(currentUser.getRole()) && !landlordId.equals(currentUser.getId())) {
             throw new org.springframework.security.access.AccessDeniedException("没有权限为其他房东创建房源");
         }
+        if (usersService.getUserById(landlordId) == null) {
+            throw new BusinessException("指定的房东用户不存在");
+        }
 
         Houses house = new Houses();
         copyToEntity(dto, house);
@@ -140,10 +143,16 @@ public class HousesServiceImpl extends ServiceImpl<HousesMapper, Houses> impleme
         assertCanManage(dbHouse, currentUser);
         boolean isAdmin = "ADMIN".equals(currentUser.getRole());
 
+        Long targetLandlordId = resolveLandlordId(dbHouse, dto.getLandlordId(), currentUser);
+        if (dto.getLandlordId() != null && usersService.getUserById(targetLandlordId) == null) {
+            throw new BusinessException("指定的房东用户不存在");
+        }
+
         Houses house = dbHouse;
         copyToEntity(dto, house);
+        validateHousePayload(house.getTitle(), house.getPrice(), house.getArea(), house.getAddress(), house.getLayout());
         house.setId(id);
-        house.setLandlordId(resolveLandlordId(dbHouse, dto.getLandlordId(), currentUser));
+        house.setLandlordId(targetLandlordId);
         house.setStatus(dbHouse.getStatus());
         house.setViews(dbHouse.getViews());
         house.setIsDeleted(0);
@@ -254,14 +263,27 @@ public class HousesServiceImpl extends ServiceImpl<HousesMapper, Houses> impleme
         if (!approve && (note == null || note.isBlank())) {
             throw new RuntimeException("拒绝审核时必须填写审核意见");
         }
-        house.setStatus(approve ? HouseStatus.NORMAL : HouseStatus.REJECTED);
-        house.setReviewNote(approve ? (note == null || note.isBlank() ? "审核通过" : note) : note);
-        house.setUpdateTime(LocalDateTime.now());
-        updateById(house);
+        String targetStatus = approve ? HouseStatus.NORMAL : HouseStatus.REJECTED;
+        String finalNote = approve ? (note == null || note.isBlank() ? "审核通过" : note) : note;
+        LocalDateTime now = LocalDateTime.now();
+        boolean updated = lambdaUpdate()
+                .eq(Houses::getId, id)
+                .eq(Houses::getStatus, HouseStatus.PENDING_REVIEW)
+                .set(Houses::getStatus, targetStatus)
+                .set(Houses::getReviewNote, finalNote)
+                .set(Houses::getUpdateTime, now)
+                .update();
+        if (!updated) {
+            throw new RuntimeException("仅待审核状态的房源可以审核");
+        }
+        house.setStatus(targetStatus);
+        house.setReviewNote(finalNote);
+        house.setUpdateTime(now);
 
-        // 通知房东审核结果
+        // 通知房东审核结果（每次原子审核流转生成独立幂等键，避免编辑重审后被旧幂等键挡掉）
+        String roundKey = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         notificationDispatcher.dispatch(
-                "HOUSE:" + id + (approve ? ":HOUSE_APPROVED" : ":HOUSE_REJECTED"),
+                "HOUSE:" + id + (approve ? ":HOUSE_APPROVED:" : ":HOUSE_REJECTED:") + roundKey,
                 "HOUSE",
                 null,
                 house.getLandlordId(),
@@ -295,6 +317,8 @@ public class HousesServiceImpl extends ServiceImpl<HousesMapper, Houses> impleme
         if (keyword != null && !keyword.isBlank()) {
             query.and(wrapper -> wrapper
                     .like("title", keyword)
+                    .or()
+                    .like("community", keyword)
                     .or()
                     .like("address", keyword)
                     .or()
@@ -542,18 +566,34 @@ public class HousesServiceImpl extends ServiceImpl<HousesMapper, Houses> impleme
             return "[]";
         }
         String trimmed = tags.trim();
+        String json;
         if (trimmed.startsWith("[")) {
-            return trimmed;
+            try {
+                List<String> parsed = objectMapper.readValue(trimmed, new TypeReference<>() {
+                });
+                json = objectMapper.writeValueAsString(parsed.stream()
+                        .filter(Objects::nonNull)
+                        .map(String::trim)
+                        .filter(value -> !value.isEmpty())
+                        .collect(Collectors.toList()));
+            } catch (Exception e) {
+                throw new BusinessException("房源标签格式不正确");
+            }
+        } else {
+            List<String> values = List.of(trimmed.split("[,，]"));
+            try {
+                json = objectMapper.writeValueAsString(values.stream()
+                        .map(String::trim)
+                        .filter(value -> !value.isEmpty())
+                        .collect(Collectors.toList()));
+            } catch (Exception ignored) {
+                json = "[]";
+            }
         }
-        List<String> values = List.of(trimmed.split(","));
-        try {
-            return objectMapper.writeValueAsString(values.stream()
-                    .map(String::trim)
-                    .filter(value -> !value.isEmpty())
-                    .collect(Collectors.toList()));
-        } catch (Exception ignored) {
-            return "[]";
+        if (json.length() > 255) {
+            throw new BusinessException("房源标签过长，请精简后重试");
         }
+        return json;
     }
 
     private void applyDefaults(Houses house) {

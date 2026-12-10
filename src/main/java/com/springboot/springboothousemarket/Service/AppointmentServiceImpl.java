@@ -71,12 +71,21 @@ public class AppointmentServiceImpl extends ServiceImpl<AppointmentMapper, Appoi
             throw new BusinessException("预约时间必须晚于当前时间");
         }
 
-        // 幂等：同一 requestId 重复提交返回已有预约
-        if (appointment.getRequestId() != null && !appointment.getRequestId().isBlank()) {
+        // 空白 requestId 统一视作未传（null），防止空字符串撞 uk_appointment_request 唯一索引
+        if (appointment.getRequestId() != null) {
+            String trimmedRequestId = appointment.getRequestId().trim();
+            appointment.setRequestId(trimmedRequestId.isEmpty() ? null : trimmedRequestId);
+        }
+
+        // 幂等：同一 requestId 重复提交返回同一租客的已有预约
+        if (appointment.getRequestId() != null) {
             Appointment existing = this.lambdaQuery()
                     .eq(Appointment::getRequestId, appointment.getRequestId())
                     .one();
             if (existing != null) {
+                if (!existing.getTenantId().equals(tenant.getId())) {
+                    throw new BusinessException("预约请求标识冲突，请刷新后重试");
+                }
                 return existing;
             }
         }
@@ -118,6 +127,9 @@ public class AppointmentServiceImpl extends ServiceImpl<AppointmentMapper, Appoi
                         .eq(Appointment::getRequestId, appointment.getRequestId())
                         .one();
                 if (existing != null) {
+                    if (!existing.getTenantId().equals(tenant.getId())) {
+                        throw new BusinessException("预约请求标识冲突，请刷新后重试");
+                    }
                     return existing;
                 }
             }
@@ -148,15 +160,7 @@ public class AppointmentServiceImpl extends ServiceImpl<AppointmentMapper, Appoi
 
     @Override
     public List<Appointment> getAllAppointments(String status) {
-        if (status != null && !status.isEmpty()) {
-            return this.lambdaQuery()
-                    .eq(Appointment::getStatus, status)
-                    .orderByDesc(Appointment::getCreateTime)
-                    .list();
-        }
-        return this.lambdaQuery()
-                .orderByDesc(Appointment::getCreateTime)
-                .list();
+        return this.baseMapper.selectAllAppointmentsWithDetails(status);
     }
 
     @Override
@@ -208,14 +212,23 @@ public class AppointmentServiceImpl extends ServiceImpl<AppointmentMapper, Appoi
                 && !AppointmentStatus.APPROVED.equals(appointment.getStatus())) {
             throw new BusinessException("只能取消待处理或已批准的预约");
         }
+        boolean isAdmin = "ADMIN".equals(operator.getRole());
+        String remark = isAdmin ? "管理员取消预约" : (isTenant ? "租客取消预约" : "房东取消预约");
         boolean updated = transition(appointment, AppointmentStatus.CANCELED, "CANCEL",
-                operator.getId(), operator.getRole(), isTenant ? "租客取消预约" : "房东取消预约");
+                operator.getId(), operator.getRole(), remark);
         if (updated) {
-            notifyAppointment(appointment, AppointmentStatus.CANCELED, "APPOINTMENT_CANCELED",
-                    "预约已取消",
-                    "「" + houseTitle(appointment.getHouseId()) + "」的看房预约已被"
-                            + (isTenant ? "租客" : "房东") + "取消",
-                    isTenant ? appointment.getLandlordId() : appointment.getTenantId());
+            String title = "预约已取消";
+            String content = "「" + houseTitle(appointment.getHouseId()) + "」的看房预约已被"
+                    + (isAdmin ? "管理员" : (isTenant ? "租客" : "房东")) + "取消";
+            if (isAdmin) {
+                notifyAppointment(appointment, AppointmentStatus.CANCELED, "APPOINTMENT_CANCELED",
+                        title, content, appointment.getTenantId());
+                notifyAppointment(appointment, AppointmentStatus.CANCELED, "APPOINTMENT_CANCELED",
+                        title, content, appointment.getLandlordId());
+            } else {
+                notifyAppointment(appointment, AppointmentStatus.CANCELED, "APPOINTMENT_CANCELED",
+                        title, content, isTenant ? appointment.getLandlordId() : appointment.getTenantId());
+            }
         }
         return updated;
     }

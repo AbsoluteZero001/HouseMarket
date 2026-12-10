@@ -100,6 +100,7 @@ const actionMap = {
   REJECT: '审批拒绝',
   CANCEL: '预约取消',
   COMPLETE: '看房完成',
+  EXPIRE: '超时过期',
   NOTIFY: '实时通知'
 }
 
@@ -113,7 +114,8 @@ const stateMap = {
   approved: '已批准',
   rejected: '已拒绝',
   canceled: '已取消',
-  completed: '已完成'
+  completed: '已完成',
+  expired: '已过期'
 }
 
 function stateLabel(state) {
@@ -121,7 +123,7 @@ function stateLabel(state) {
 }
 
 function roleLabel(role) {
-  return role === 'LANDLORD' ? '房东' : role === 'TENANT' ? '租客' : role === 'ADMIN' ? '管理员' : role
+  return role === 'LANDLORD' ? '房东' : role === 'TENANT' ? '租客' : role === 'ADMIN' ? '管理员' : role === 'SYSTEM' ? '系统' : role
 }
 </script>
 
@@ -381,7 +383,8 @@ function roleLabel(role) {
 }
 
 .dot-cancel,
-.dot-complete {
+.dot-complete,
+.dot-expire {
   background: #f59e0b;
   box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.14);
 }

@@ -33,4 +33,12 @@ public interface AppointmentMapper extends BaseMapper<Appointment> {
      */
     List<Appointment> selectAppointmentsByLandlordIdWithDetails(@Param("landlordId") Long landlordId,
                                                                 @Param("status") String status);
+
+    /**
+     * 管理员获取全量预约记录，带关联信息（房源/租客/房东）
+     *
+     * @param status 可选预约状态
+     * @return 预约记录列表
+     */
+    List<Appointment> selectAllAppointmentsWithDetails(@Param("status") String status);
 }

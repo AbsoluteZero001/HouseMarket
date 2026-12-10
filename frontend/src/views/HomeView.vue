@@ -18,7 +18,10 @@
           <a href="#" @click.prevent="setType('跃层')">LOFT</a>
           <a href="#" @click.prevent="setType('复式')">复式</a>
         </nav>
-        <div class="top-actions">
+        <div class="top-actions" v-if="isLoggedIn">
+          <RouterLink :to="workspacePath" class="btn-register">进入工作台</RouterLink>
+        </div>
+        <div class="top-actions" v-else>
           <RouterLink to="/login" class="link-login">登录</RouterLink>
           <RouterLink to="/register" class="btn-register">免费注册</RouterLink>
         </div>
@@ -143,7 +146,7 @@
         </article>
       </div>
       <div class="showcase-empty" v-else>
-        <p>精选房源加载中…</p>
+        <p>{{ loading ? '精选房源加载中…' : '暂无符合条件的精选房源' }}</p>
       </div>
     </section>
 
@@ -269,10 +272,20 @@
 import {computed, nextTick, onMounted, onUnmounted, reactive, ref} from 'vue'
 import {useRouter} from 'vue-router'
 import {getPublicHouses, getPublicStats} from '../api/houses'
+import {useAuthStore} from '../stores/auth'
 import {formatPrice} from '../composables/useFormat'
 import AppPagination from '../components/AppPagination.vue'
 
 const router = useRouter()
+const authStore = useAuthStore()
+const isLoggedIn = computed(() => authStore.isLoggedIn)
+const workspacePath = computed(() => {
+  const role = (authStore.userRole || '').toLowerCase()
+  if (role === 'admin') return '/admin'
+  if (role === 'landlord') return '/landlord'
+  if (role === 'tenant') return '/tenant'
+  return '/login'
+})
 const loading = ref(true)
 const houses = ref([])
 const total = ref(0)
@@ -371,12 +384,13 @@ function search() {
 }
 
 function quickSearch(tag) {
+  filters.district = ''
+  filters.type = ''
+  filters.keyword = ''
   if (districts.includes(tag)) {
     filters.district = tag
-    filters.keyword = ''
   } else if (types.includes(tag)) {
     filters.type = tag
-    filters.keyword = ''
   } else {
     filters.keyword = tag
   }

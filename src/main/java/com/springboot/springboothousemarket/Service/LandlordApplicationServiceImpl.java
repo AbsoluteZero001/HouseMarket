@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 房东入驻申请闭环：
@@ -51,6 +52,12 @@ public class LandlordApplicationServiceImpl extends ServiceImpl<LandlordApplicat
                 if (changed) {
                     existing.setUpdateTime(LocalDateTime.now());
                     this.updateById(existing);
+                    if (phone != null && !phone.isBlank()) {
+                        Users syncUser = new Users();
+                        syncUser.setId(userId);
+                        syncUser.setPhone(phone.trim());
+                        usersService.updateById(syncUser);
+                    }
                 }
                 return existing;
             }
@@ -106,7 +113,15 @@ public class LandlordApplicationServiceImpl extends ServiceImpl<LandlordApplicat
         if (phone == null || phone.isBlank()) {
             throw new BusinessException("请填写联系电话");
         }
-        return submit(currentUser.getId(), currentUser.getUsername(), realName.trim(), phone.trim());
+        String trimmedRealName = realName.trim();
+        String trimmedPhone = phone.trim();
+        if (trimmedRealName.length() > 100) {
+            throw new BusinessException("真实姓名长度不能超过100个字符");
+        }
+        if (trimmedPhone.length() > 50) {
+            throw new BusinessException("联系电话长度不能超过50个字符");
+        }
+        return submit(currentUser.getId(), currentUser.getUsername(), trimmedRealName, trimmedPhone);
     }
 
     @Override
@@ -163,12 +178,16 @@ public class LandlordApplicationServiceImpl extends ServiceImpl<LandlordApplicat
         if (!updated) {
             return false;
         }
-        // 审核通过必须真正改变角色：与审核单状态同一事务
+        // 审核通过必须真正改变角色并回填联系电话：与审核单状态同一事务
         applicant.setRole("LANDLORD");
+        if ((applicant.getPhone() == null || applicant.getPhone().isBlank())
+                && application.getPhone() != null && !application.getPhone().isBlank()) {
+            applicant.setPhone(application.getPhone().trim());
+        }
         usersService.updateById(applicant);
 
         notificationDispatcher.dispatch(
-                "LANDLORD_APPLICATION:" + id + ":LANDLORD_APPROVED",
+                "LANDLORD_APPLICATION:" + id + ":LANDLORD_APPROVED:" + nextRoundKey(),
                 "LANDLORD",
                 null,
                 application.getUserId(),
@@ -199,7 +218,7 @@ public class LandlordApplicationServiceImpl extends ServiceImpl<LandlordApplicat
             return false;
         }
         notificationDispatcher.dispatch(
-                "LANDLORD_APPLICATION:" + id + ":LANDLORD_REJECTED",
+                "LANDLORD_APPLICATION:" + id + ":LANDLORD_REJECTED:" + nextRoundKey(),
                 "LANDLORD",
                 null,
                 application.getUserId(),
@@ -208,6 +227,10 @@ public class LandlordApplicationServiceImpl extends ServiceImpl<LandlordApplicat
                 "很抱歉，您的房东入驻申请未通过：" + (note == null ? "" : note) + "。修改资料后可重新提交申请",
                 "LANDLORD_APPLICATION", id);
         return true;
+    }
+
+    private String nextRoundKey() {
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
     @Override

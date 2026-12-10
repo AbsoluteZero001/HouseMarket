@@ -66,6 +66,7 @@ public class NotificationOutboxProcessor {
             } catch (Exception e) {
                 int retry = (item.getRetryCount() == null ? 0 : item.getRetryCount()) + 1;
                 outboxService.markFailed(item.getId(), retry);
+                notificationService.markPushFailed(item.getNotificationId(), retry);
                 log.warn("通知投递失败, outboxId={}, retry={}, reason={}",
                         item.getId(), retry, e.getMessage());
             }

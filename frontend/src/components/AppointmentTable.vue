@@ -23,10 +23,14 @@
           <td>
             <div class="person-cell">
               <span class="person-avatar">{{
-                  (isLandlord ? (apt.tenant?.realName || apt.tenant?.username || '客') : (apt.landlord?.realName || apt.landlord?.username || '东')).slice(0, 1)
+                  (isLandlord
+                      ? (apt.tenant?.nickname || apt.tenant?.realName || apt.tenant?.username || '客')
+                      : (apt.landlord?.nickname || apt.landlord?.realName || apt.landlord?.username || '东')).slice(0, 1)
                 }}</span>
               <span>{{
-                  isLandlord ? (apt.tenant?.realName || apt.tenant?.username) : (apt.landlord?.realName || apt.landlord?.username)
+                  isLandlord
+                      ? (apt.tenant?.nickname || apt.tenant?.realName || apt.tenant?.username)
+                      : (apt.landlord?.nickname || apt.landlord?.realName || apt.landlord?.username)
                 }}</span>
             </div>
           </td>

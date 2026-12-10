@@ -63,7 +63,7 @@
 import {onMounted, ref} from 'vue'
 import {getNotificationsPage, markAllNotificationsRead, markNotificationRead} from '../api/notifications'
 
-const emit = defineEmits(['open-related'])
+const emit = defineEmits(['open-related', 'unread-change'])
 
 const PAGE_SIZE = 20
 
@@ -86,6 +86,7 @@ const eventMap = {
   LANDLORD_REJECTED: '房东入驻审核未通过',
   IDENTITY_APPROVED: '实名认证已通过',
   IDENTITY_REJECTED: '实名认证未通过',
+  IDENTITY_EXPIRED: '实名认证审核超时',
   HOUSE_APPROVED: '房源审核通过',
   HOUSE_REJECTED: '房源审核未通过'
 }
@@ -97,14 +98,16 @@ function eventLabel(type) {
 function tone(type) {
   if (['APPOINTMENT_APPROVED', 'APPOINTMENT_COMPLETED', 'LANDLORD_APPROVED', 'IDENTITY_APPROVED', 'HOUSE_APPROVED'].includes(type)) return 'success'
   if (['APPOINTMENT_REJECTED', 'LANDLORD_REJECTED', 'IDENTITY_REJECTED', 'HOUSE_REJECTED'].includes(type)) return 'danger'
-  if (['APPOINTMENT_CANCELED', 'APPOINTMENT_EXPIRED'].includes(type)) return 'warn'
+  if (['APPOINTMENT_CANCELED', 'APPOINTMENT_EXPIRED', 'IDENTITY_EXPIRED'].includes(type)) return 'warn'
   return 'info'
 }
 
 function formatTime(value) {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 16)
+  const raw = String(value).trim()
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') : raw
+  const date = new Date(normalized)
+  if (Number.isNaN(date.getTime())) return raw.replace('T', ' ').slice(0, 16)
   return date.toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})
 }
 
@@ -118,6 +121,7 @@ async function load() {
     total.value = Number(data.total) || items.value.length
     page.value = Number(data.page) || 1
     hasMore.value = Boolean(data.hasMore)
+    emit('unread-change', unreadCount.value)
   } catch (e) {
     items.value = []
     total.value = 0
@@ -154,6 +158,7 @@ async function handleClick(n) {
       await markNotificationRead(n.id)
       n.readStatus = 1
       unreadCount.value = Math.max(0, unreadCount.value - 1)
+      emit('unread-change', unreadCount.value)
     } catch {
       /* 静默 */
     }
@@ -167,10 +172,13 @@ async function markAll() {
     await markAllNotificationsRead()
     items.value = items.value.map(n => ({...n, readStatus: 1}))
     unreadCount.value = 0
+    emit('unread-change', 0)
   } catch {
     /* 静默 */
   }
 }
+
+defineExpose({load})
 
 onMounted(load)
 </script>

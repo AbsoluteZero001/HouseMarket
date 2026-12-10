@@ -18,10 +18,18 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 const props = defineProps({ images: { type: Array, default: () => [] } })
 const mainImage = ref(props.images[0] || '')
+
+watch(() => props.images, (imgs) => {
+  if (!imgs || !imgs.length) {
+    mainImage.value = ''
+  } else if (!imgs.includes(mainImage.value)) {
+    mainImage.value = imgs[0]
+  }
+}, { immediate: true })
 </script>
 
 <style scoped>

@@ -36,6 +36,7 @@
         </header>
 
         <p class="category-hint">{{ category.hint }}</p>
+        <p v-if="uploadError && uploadingCategory === '' && errorCategory === category.key" class="upload-err">{{ uploadError }}</p>
 
         <div v-if="categoryImages(category.key).length" class="image-list">
           <article
@@ -97,6 +98,8 @@ const categories = [
 
 const fileInputs = {}
 const uploadingCategory = ref('')
+const uploadError = ref('')
+const errorCategory = ref('')
 
 function setFileInput(key, el) {
   if (el) fileInputs[key] = el
@@ -109,6 +112,8 @@ function categoryImages(type) {
 }
 
 function openPicker(key) {
+  uploadError.value = ''
+  errorCategory.value = ''
   fileInputs[key]?.click()
 }
 
@@ -118,26 +123,41 @@ async function onFilesChange(category, event) {
   if (!files.length || !props.houseId) return
 
   uploadingCategory.value = category.key
+  uploadError.value = ''
+  errorCategory.value = ''
+  const initialCount = categoryImages(category.key).length
+  let uploadedAny = false
   try {
     for (let i = 0; i < files.length; i++) {
-      const currentCount = categoryImages(category.key).length
-      const isCover = category.key === 'COVER' && currentCount === 0
-      await uploadHouseImage(props.houseId, files[i], category.key, currentCount + i, isCover)
+      const isCover = category.key === 'COVER' && initialCount === 0 && i === 0
+      await uploadHouseImage(props.houseId, files[i], category.key, initialCount + i, isCover)
+      uploadedAny = true
     }
-    emit('changed')
+  } catch (e) {
+    uploadError.value = e.response?.data?.message || '部分或全部图片上传失败'
+    errorCategory.value = category.key
   } finally {
     uploadingCategory.value = ''
+    if (uploadedAny) emit('changed')
   }
 }
 
 async function remove(imageId) {
-  await deleteHouseImage(props.houseId, imageId)
-  emit('changed')
+  try {
+    await deleteHouseImage(props.houseId, imageId)
+    emit('changed')
+  } catch (e) {
+    uploadError.value = e.response?.data?.message || '删除图片失败'
+  }
 }
 
 async function setCover(imageId) {
-  await setCoverImage(props.houseId, imageId)
-  emit('changed')
+  try {
+    await setCoverImage(props.houseId, imageId)
+    emit('changed')
+  } catch (e) {
+    uploadError.value = e.response?.data?.message || '设置封面失败'
+  }
 }
 
 async function move(type, index, delta) {
@@ -146,8 +166,12 @@ async function move(type, index, delta) {
   if (target < 0 || target >= ids.length) return
   const moved = ids.splice(index, 1)[0]
   ids.splice(target, 0, moved)
-  await reorderHouseImages(props.houseId, ids)
-  emit('changed')
+  try {
+    await reorderHouseImages(props.houseId, ids)
+    emit('changed')
+  } catch (e) {
+    uploadError.value = e.response?.data?.message || '调整排序失败'
+  }
 }
 </script>
 
@@ -214,6 +238,12 @@ async function move(type, index, delta) {
   color: var(--text-muted);
   font-size: 12px;
   margin: 4px 0 12px;
+}
+
+.upload-err {
+  color: #dc2626;
+  font-size: 12px;
+  margin: -4px 0 10px;
 }
 
 .image-list {

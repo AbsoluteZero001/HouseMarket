@@ -19,8 +19,8 @@
         </header>
         <div class="chat-messages" ref="messageBox">
           <div
-              v-for="(message, index) in messages"
-              :key="message.id || ('tmp-' + index)"
+              v-for="message in messages"
+              :key="message.id || message.clientId"
               class="chat-message"
               :class="{ mine: Number(message.fromUserId) === Number(currentUserId) }"
           >
@@ -31,8 +31,8 @@
             <p>{{ message.content }}</p>
             <small v-if="message.houseTitle" class="msg-house">关于房源：{{ message.houseTitle }}</small>
           </div>
-          <div v-if="!messages.length" class="chat-empty">还没有消息，发送第一条开始沟通</div>
           <div v-if="loadingHistory" class="chat-empty">正在加载历史消息...</div>
+          <div v-else-if="!messages.length" class="chat-empty">还没有消息，发送第一条开始沟通</div>
         </div>
 
         <div class="chat-input">
@@ -84,21 +84,21 @@
 </template>
 
 <script setup>
-import {computed, onBeforeUnmount, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import SockJS from 'sockjs-client'
 import {Client} from '@stomp/stompjs'
-import http from '../api/http'
 import {getConversations, getMessages, getUnreadCount, markRead} from '../api/chat'
 
 const props = defineProps({
   currentUserId: Number,
   currentUserName: String,
   houseId: {type: Number, default: null},
+  houseTitle: {type: String, default: ''},
   partnerId: {type: Number, default: 0},
   partnerName: {type: String, default: ''},
   visible: Boolean
 })
-const emit = defineEmits(['close', 'unread'])
+const emit = defineEmits(['close', 'unread', 'incoming', 'error'])
 
 const conversations = ref([])
 const messages = ref([])
@@ -106,12 +106,14 @@ const content = ref('')
 const connected = ref(false)
 const activePartnerId = ref(0)
 const activePartnerName = ref('')
-const unread = ref(0)
+const activeHouseId = ref(null)
+const activeHouseTitle = ref('')
 const loadingHistory = ref(false)
 const loadingConversations = ref(false)
 const messageBox = ref(null)
 
 let stompClient = null
+let connectedUserId = null
 
 const totalUnread = computed(() =>
     conversations.value.reduce((sum, conv) => sum + (Number(conv.unreadCount) || 0), 0)
@@ -126,8 +128,10 @@ function displayName(message) {
 
 function formatTime(value) {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 16)
+  const raw = String(value).trim()
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') : raw
+  const date = new Date(normalized)
+  if (Number.isNaN(date.getTime())) return raw.replace('T', ' ').slice(0, 16)
   return date.toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})
 }
 
@@ -146,13 +150,24 @@ function normalizeMessage(raw) {
 
 function connect() {
   const token = localStorage.getItem('token')
-  if (!token || !props.currentUserId) return
-  if (stompClient) return
+  const uid = Number(props.currentUserId)
+  if (!token || !uid) return
+  if (stompClient && connectedUserId === uid && stompClient.active) return
+  if (stompClient) {
+    disconnect()
+  }
 
-  const socket = new SockJS('/ws')
+  connectedUserId = uid
   stompClient = new Client({
-    webSocketFactory: () => socket,
-    connectHeaders: {Authorization: `Bearer ${token}`},
+    webSocketFactory: () => new SockJS('/ws'),
+    beforeConnect: () => {
+      const latestToken = localStorage.getItem('token')
+      if (!latestToken) {
+        stompClient?.deactivate()
+        return
+      }
+      stompClient.connectHeaders = {Authorization: `Bearer ${latestToken}`}
+    },
     heartbeatIncoming: 10000,
     heartbeatOutgoing: 10000,
     reconnectDelay: 3000,
@@ -167,12 +182,32 @@ function connect() {
           /* 忽略无法解析的帧 */
         }
       })
+      stompClient.subscribe('/user/queue/errors', msg => {
+        const lastOptimistic = [...messages.value].reverse().find(m => m.optimistic)
+        if (lastOptimistic) {
+          const idx = messages.value.indexOf(lastOptimistic)
+          if (idx >= 0) messages.value.splice(idx, 1)
+        }
+        try {
+          const err = JSON.parse(msg.body)
+          emit('error', err?.message || '消息发送失败')
+        } catch {
+          emit('error', '消息发送失败')
+        }
+      })
     },
     onDisconnect: () => {
       connected.value = false
     },
-    onStompError: () => {
+    onWebSocketClose: () => {
       connected.value = false
+    },
+    onStompError: (frame) => {
+      connected.value = false
+      const msg = frame?.headers?.message || frame?.body || ''
+      if (/令牌|认证|禁用|过期|SecurityException/.test(msg)) {
+        stompClient?.deactivate()
+      }
     }
   })
   stompClient.activate()
@@ -183,35 +218,60 @@ function disconnect() {
     stompClient.deactivate()
     stompClient = null
   }
+  connectedUserId = null
   connected.value = false
 }
 
 function handleIncoming(data) {
-  // 去重：服务端会同时回显给收发双方
-  const duplicate = messages.value.some(item =>
-      item.id && data.id && Number(item.id) === Number(data.id)
+  const uid = Number(props.currentUserId)
+  const fromId = Number(data.fromUserId)
+  const toId = Number(data.toUserId)
+  const partner = Number(activePartnerId.value)
+  const isActiveConversation = Boolean(
+      props.visible && partner && (fromId === partner || toId === partner)
   )
-  const optimisticIndex = messages.value.findIndex(item =>
-      item.optimistic && Number(item.toUserId) === Number(data.fromUserId) && item.content === data.content
-  )
-  if (optimisticIndex >= 0) messages.value.splice(optimisticIndex, 1)
-  if (!duplicate) messages.value.push(data)
 
-  if (Number(data.fromUserId) !== Number(props.currentUserId)) {
-    if (activePartnerId.value && Number(data.fromUserId) === Number(activePartnerId.value)) {
-      // 正在与对方聊天：立即标记已读
-      markRead(activePartnerId.value).catch(() => {
-      })
-    } else {
-      refreshConversations()
+  if (isActiveConversation) {
+    // 去重：服务端会同时回显给收发双方，并替换对应的乐观消息
+    const duplicate = messages.value.some(item =>
+        item.id && data.id && Number(item.id) === Number(data.id)
+    )
+    const optimisticIndex = messages.value.findIndex(item =>
+        item.optimistic &&
+        Number(item.fromUserId) === fromId &&
+        Number(item.toUserId) === toId &&
+        item.content === data.content
+    )
+    if (optimisticIndex >= 0) messages.value.splice(optimisticIndex, 1)
+    if (!duplicate) messages.value.push(data)
+    if (data.houseId) {
+      activeHouseId.value = Number(data.houseId)
+      if (data.houseTitle) activeHouseTitle.value = data.houseTitle
     }
+    scrollToBottom()
   }
-  scrollToBottom()
+
+  if (fromId !== uid) {
+    if (props.visible && partner && fromId === partner) {
+      // 正在与对方聊天：立即标记已读并同步未读数
+      markRead(partner).then(() => refreshUnread()).catch(() => {
+      })
+      const convItem = conversations.value.find(c => Number(c.partnerId) === partner)
+      if (convItem) convItem.unreadCount = 0
+    } else {
+      // 面板关闭、处于会话列表、或正在与其他人聊天：刷新未读数与会话列表并通知外层弹窗提醒
+      refreshConversations({silent: true})
+      refreshUnread()
+      emit('incoming', data)
+    }
+  } else if (!isActiveConversation) {
+    refreshConversations({silent: true})
+  }
 }
 
-async function refreshConversations() {
-  if (!props.currentUserId) return
-  loadingConversations.value = true
+async function refreshConversations({silent = false} = {}) {
+  if (!Number(props.currentUserId)) return
+  if (!silent) loadingConversations.value = true
   try {
     const res = await getConversations()
     conversations.value = res.data?.data?.conversations || []
@@ -219,11 +279,12 @@ async function refreshConversations() {
   } catch {
     /* 静默 */
   } finally {
-    loadingConversations.value = false
+    if (!silent) loadingConversations.value = false
   }
 }
 
 async function refreshUnread() {
+  if (!Number(props.currentUserId) || !localStorage.getItem('token')) return
   try {
     const res = await getUnreadCount()
     emit('unread', Number(res.data?.data?.unread) || 0)
@@ -235,19 +296,29 @@ async function refreshUnread() {
 async function openConversation(conv) {
   activePartnerId.value = Number(conv.partnerId)
   activePartnerName.value = conv.partnerName || '对方'
+  activeHouseId.value = conv.houseId ? Number(conv.houseId) : (props.houseId ? Number(props.houseId) : null)
+  activeHouseTitle.value = conv.houseTitle || props.houseTitle || ''
   await loadHistory()
-  markRead(activePartnerId.value).catch(() => {
-  })
+  try {
+    await markRead(activePartnerId.value)
+  } catch {
+    /* 静默 */
+  }
   const convItem = conversations.value.find(c => Number(c.partnerId) === Number(activePartnerId.value))
   if (convItem) convItem.unreadCount = 0
-  emit('unread', totalUnread.value)
+  await refreshUnread()
 }
 
 async function loadHistory() {
+  if (!activePartnerId.value) return
   loadingHistory.value = true
   try {
     const res = await getMessages(activePartnerId.value, {pageSize: 100})
     messages.value = (res.data?.data?.messages || []).map(normalizeMessage)
+    if (!activeHouseTitle.value && activeHouseId.value) {
+      const matched = [...messages.value].reverse().find(m => Number(m.houseId) === Number(activeHouseId.value) && m.houseTitle)
+      if (matched) activeHouseTitle.value = matched.houseTitle
+    }
     scrollToBottom()
   } catch {
     messages.value = []
@@ -259,6 +330,8 @@ async function loadHistory() {
 function backToConversations() {
   activePartnerId.value = 0
   activePartnerName.value = ''
+  activeHouseId.value = null
+  activeHouseTitle.value = ''
   messages.value = []
   refreshConversations()
 }
@@ -266,20 +339,26 @@ function backToConversations() {
 function send() {
   const text = content.value.trim()
   if (!text || !activePartnerId.value || !stompClient || !connected.value) return
-  // 乐观插入，服务端回显后去重替换（服务端落库为准）
+  if (text.length > 1000) {
+    emit('error', '消息内容不能超过1000个字符')
+    return
+  }
+  // 乐观插入，服务端回显后按 (fromUserId, toUserId, content) 替换
   messages.value.push({
     optimistic: true,
-    fromUserId: props.currentUserId,
-    toUserId: activePartnerId.value,
+    clientId: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    fromUserId: Number(props.currentUserId),
+    toUserId: Number(activePartnerId.value),
     content: text,
     timestamp: new Date().toISOString(),
-    houseId: props.houseId || null
+    houseId: activeHouseId.value || null,
+    houseTitle: activeHouseTitle.value || ''
   })
   stompClient.publish({
     destination: '/app/chat.send',
     body: JSON.stringify({
-      toUserId: activePartnerId.value,
-      houseId: props.houseId || null,
+      toUserId: Number(activePartnerId.value),
+      houseId: activeHouseId.value || null,
       content: text
     })
   })
@@ -293,20 +372,46 @@ function scrollToBottom() {
   }, 30)
 }
 
+watch(() => props.currentUserId, (uid) => {
+  if (Number(uid) && localStorage.getItem('token')) {
+    connect()
+    refreshUnread()
+  } else {
+    disconnect()
+    conversations.value = []
+    messages.value = []
+    emit('unread', 0)
+  }
+})
+
 watch(() => props.visible, async (visible) => {
   if (visible) {
     connect()
-    unread.value = 0
-    emit('unread', 0)
-    if (props.partnerId) {
-      await openConversation({partnerId: props.partnerId, partnerName: props.partnerName, unreadCount: 0})
+    if (Number(props.partnerId)) {
+      await openConversation({
+        partnerId: props.partnerId,
+        partnerName: props.partnerName,
+        houseId: props.houseId,
+        houseTitle: props.houseTitle,
+        unreadCount: 0
+      })
     } else {
       await refreshConversations()
     }
   } else {
     // 关闭面板时回到会话列表态，下次打开默认展示列表
     activePartnerId.value = 0
+    activePartnerName.value = ''
+    activeHouseId.value = null
+    activeHouseTitle.value = ''
     messages.value = []
+    refreshUnread()
+  }
+})
+
+onMounted(() => {
+  if (Number(props.currentUserId) && localStorage.getItem('token')) {
+    connect()
     refreshUnread()
   }
 })
