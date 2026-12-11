@@ -12,7 +12,7 @@
     </parent>
 
     <groupId>com.SpringBoot</groupId>
-    <artifactId>SpringBoot-HouseMarket</artifactId>
+    <artifactId>HouseMarket</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>SpringBoot-HouseMarket</name>
     <description>SpringBoot-HouseMarket</description>
